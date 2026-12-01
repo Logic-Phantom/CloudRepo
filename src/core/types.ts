@@ -223,4 +223,6 @@ export interface BackupJobSummary {
   pending_count: number;
   results: RepoBackupResult[];
   message?: string;
+  /** 잠자기를 뺀 실제 작업 시간(초). 측정할 수 없는 OS(Windows)에서는 없음 */
+  active_seconds?: number;
 }

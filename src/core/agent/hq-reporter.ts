@@ -46,6 +46,8 @@ export function buildFinalHeartbeat(summary: BackupJobSummary): HeartbeatRequest
     remoteUnavailable: unreachable.length,
     remoteMissing: missing,
     bytesUploaded: bytes,
+    // 잠자기를 뺀 실제 작업 시간. HQ는 이 값이 있으면 벽시계 소요 대신 이것으로 실행 시간 급증을 판단한다
+    ...(typeof summary.active_seconds === 'number' ? { activeSeconds: summary.active_seconds } : {}),
   };
   const base = {
     runId: summary.job_id,

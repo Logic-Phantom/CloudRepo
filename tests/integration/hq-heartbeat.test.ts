@@ -5,6 +5,7 @@ import { FakeRemote, makeContext, startDrive } from '../helpers/env.js';
 import type { MockDriveServer } from '../helpers/mock-drive.js';
 import { runBackupAgent } from '../../src/core/agent/backup-runner.js';
 import { buildFinalHeartbeat, signHeartbeat } from '../../src/core/agent/hq-reporter.js';
+import { activeTimer, keepAwake } from '../../src/core/utils/keep-awake.js';
 import { CredentialKeys } from '../../src/core/security/credential-store.js';
 import type { RuntimeContext } from '../../src/core/context.js';
 import type { BackupJobSummary } from '../../src/core/types.js';
@@ -127,5 +128,20 @@ describe('AutoMateHQ Heartbeat 보고', () => {
     )!;
     expect(missing.kind).toBe('complete');
     expect((missing.payload.message as string).length).toBeLessThanOrEqual(500);
+  });
+
+  it('잠자기를 뺀 실제 작업 시간을 metrics.activeSeconds로 보낸다(없으면 생략)', () => {
+    const withActive = buildFinalHeartbeat(summary({ active_seconds: 640 }))!;
+    expect((withActive.payload.metrics as Record<string, number>).activeSeconds).toBe(640);
+    const without = buildFinalHeartbeat(summary({}))!;
+    expect('activeSeconds' in (without.payload.metrics as Record<string, number>)).toBe(false);
+  });
+
+  it('실제 작업 시간 측정은 macOS·Linux에서만 값을 내고, 잠자기 방지는 macOS가 아니면 아무것도 하지 않는다', () => {
+    expect(typeof activeTimer('darwin')()).toBe('number');
+    expect(typeof activeTimer('linux')()).toBe('number');
+    expect(activeTimer('win32')()).toBeNull();
+    const release = keepAwake('win32');
+    expect(() => release()).not.toThrow();
   });
 });

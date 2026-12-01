@@ -7,6 +7,7 @@ import { buildSnapshot, checkForChanges, type PreviousSnapshot } from '../git/sn
 import { uploadStagedJob } from './snapshot-uploader.js';
 import { AgentLock, AlreadyRunningError } from './lock.js';
 import { buildFinalHeartbeat, reportToHq } from './hq-reporter.js';
+import { activeTimer, keepAwake } from '../utils/keep-awake.js';
 import { discoverTargets } from '../discovery.js';
 import { downloadVerified } from '../cloud/download-manager.js';
 import { ReauthRequiredError } from '../cloud/oauth.js';
@@ -237,6 +238,8 @@ export async function runBackupAgent(ctx: RuntimeContext, opts: AgentRunOptions)
   }
 
   writeStatus(ctx, { state: 'running', job_id: jobId, trigger: opts.trigger, started_at: started, current: null });
+  const releaseAwake = keepAwake();
+  const elapsedActive = activeTimer();
   // 실제 백업을 하는 실행만 HQ에 보고한다(이미 완료된 날의 보충 실행·중복 실행은 제외)
   if (summary.status !== 'skipped') await reportToHq(ctx, { kind: 'start', payload: { runId: jobId, source: 'repovault', stage: 'started', startedAt: started, message: `백업 시작 (${opts.trigger})` } });
   try {
@@ -305,6 +308,8 @@ export async function runBackupAgent(ctx: RuntimeContext, opts: AgentRunOptions)
     ctx.log.error(summary.message);
   } finally {
     summary.completed_at = new Date().toISOString();
+    const active = elapsedActive();
+    if (active !== null) summary.active_seconds = active;
     ctx.cache.saveJob(summary);
     // 로그와 작업 요약을 Drive에 보관 (실패해도 백업 결과에 영향 없음)
     if (summary.status !== 'failed' || !/재인증|연결되어 있지|Client ID/.test(summary.message ?? '')) {
@@ -325,6 +330,7 @@ export async function runBackupAgent(ctx: RuntimeContext, opts: AgentRunOptions)
         ctx.log.warn(`작업 로그 Drive 업로드 실패: ${sanitizeError(e)}`);
       }
     }
+    releaseAwake();
     writeStatus(ctx, { state: 'idle', last_job: summary });
     lock.release();
     await reportToHq(ctx, buildFinalHeartbeat(summary));
