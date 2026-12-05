@@ -8,7 +8,9 @@
  * 사용법 (프로젝트 루트에서, `npm run build` 이후):
  *   node scripts/setup-cloud-backup.mjs                         # 현재 GitHub 자격증명을 백업용 토큰으로도 사용
  *   node scripts/setup-cloud-backup.mjs --backup-token-stdin < token.txt   # 백업 전용(읽기 전용) 토큰 권장
+ *   node scripts/setup-cloud-backup.mjs --hq-only               # AutoMateHQ 보고용 Secret만 등록(다른 Secret은 건드리지 않음)
  *   옵션: --repo owner/name (기본 Logic-Phantom/CloudRepo), --run (등록 후 즉시 1회 실행)
+ *   이 PC에 `repovault hq set` 이 되어 있으면 HQ 주소·Heartbeat 키(REPOVAULT_HQ_URL, REPOVAULT_HQ_HEARTBEAT_SECRET)도 함께 등록한다.
  */
 import { readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
@@ -25,6 +27,7 @@ const args = process.argv.slice(2);
 const repoIdx = args.indexOf('--repo');
 const repo = repoIdx >= 0 ? args[repoIdx + 1] : 'Logic-Phantom/CloudRepo';
 const runNow = args.includes('--run');
+const hqOnly = args.includes('--hq-only');
 
 async function readStdin() {
   const chunks = [];
@@ -36,10 +39,18 @@ const paths = resolveAppPaths();
 const cfg = JSON.parse(readFileSync(paths.configFile, 'utf8'));
 const creds = createCredentialStore(join(paths.dataDir, 'credentials.json'));
 
+const hqUrl = cfg.hq?.url?.trim() || null;
+const hqSecret = hqUrl ? await creds.get(CredentialKeys.hqHeartbeatSecret).catch(() => null) : null;
+const hqSecrets = hqUrl && hqSecret ? { REPOVAULT_HQ_URL: hqUrl, REPOVAULT_HQ_HEARTBEAT_SECRET: hqSecret } : null;
+if (hqOnly && !hqSecrets) {
+  console.error('✖ 이 PC에 HQ 보고 설정이 없습니다. 먼저 zsh scripts/hq-connect.sh (또는 repovault hq set)로 연결하세요.');
+  process.exit(1);
+}
+
 const clientId = cfg.google?.client_id;
 const clientSecret = await creds.get(CredentialKeys.googleClientSecret);
 const refreshToken = await creds.get(CredentialKeys.googleRefreshToken);
-if (!clientId || !refreshToken) {
+if (!hqOnly && (!clientId || !refreshToken)) {
   console.error('✖ 이 PC에서 먼저 Google 연결을 완료하세요: node dist/cli/main.js auth login');
   process.exit(1);
 }
@@ -50,7 +61,9 @@ if (!admin) {
   process.exit(1);
 }
 let backupToken = admin.token;
-if (args.includes('--backup-token-stdin')) {
+if (hqOnly) {
+  // HQ Secret만 등록: 백업용 토큰은 건드리지 않는다
+} else if (args.includes('--backup-token-stdin')) {
   backupToken = await readStdin();
   if (!backupToken) {
     console.error('✖ stdin으로 백업용 GitHub 토큰을 전달하세요.');
@@ -62,7 +75,7 @@ if (args.includes('--backup-token-stdin')) {
 }
 
 // 등록 전에 백업용 토큰 검증: 유효성(401) + 코드 읽기(Contents) 권한
-{
+if (!hqOnly) {
   const { GitHubAdapter } = await core('providers/github.js');
   const gh = new GitHubAdapter(backupToken);
   let login;
@@ -106,17 +119,25 @@ const { key, key_id } = await api('GET', '/actions/secrets/public-key');
 const pub = sodium.from_base64(key, sodium.base64_variants.ORIGINAL);
 const seal = (v) => sodium.to_base64(sodium.crypto_box_seal(sodium.from_string(v), pub), sodium.base64_variants.ORIGINAL);
 
-const secrets = {
-  REPOVAULT_GOOGLE_CLIENT_ID: clientId,
-  REPOVAULT_GOOGLE_REFRESH_TOKEN: refreshToken,
-  REPOVAULT_GITHUB_TOKEN: backupToken,
-  ...(clientSecret ? { REPOVAULT_GOOGLE_CLIENT_SECRET: clientSecret } : {}),
-};
+const secrets = hqOnly
+  ? hqSecrets
+  : {
+      REPOVAULT_GOOGLE_CLIENT_ID: clientId,
+      REPOVAULT_GOOGLE_REFRESH_TOKEN: refreshToken,
+      REPOVAULT_GITHUB_TOKEN: backupToken,
+      ...(clientSecret ? { REPOVAULT_GOOGLE_CLIENT_SECRET: clientSecret } : {}),
+      ...(hqSecrets ?? {}),
+    };
+if (!hqOnly && !hqSecrets) console.log('ℹ 이 PC에 HQ 보고 설정이 없어 HQ Secret은 등록하지 않습니다.');
 for (const [name, value] of Object.entries(secrets)) {
   await api('PUT', `/actions/secrets/${name}`, { encrypted_value: seal(value), key_id });
   console.log(`✅ ${name} 등록`);
 }
-console.log(`\n${repo} 의 GitHub Actions가 매일 03:30(KST)에 PC와 무관하게 Google Drive로 백업합니다.`);
+console.log(
+  hqOnly
+    ? `\n${repo} 의 클라우드 백업이 이제 AutoMateHQ에 결과를 보고합니다.`
+    : `\n${repo} 의 GitHub Actions가 매일 03:30(KST)에 PC와 무관하게 Google Drive로 백업합니다.`,
+);
 
 if (runNow) {
   await api('POST', '/actions/workflows/cloud-backup.yml/dispatches', { ref: 'main' });

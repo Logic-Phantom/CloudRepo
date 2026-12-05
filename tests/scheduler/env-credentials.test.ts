@@ -16,6 +16,32 @@ describe('클라우드 러너용 환경 변수 자격 증명', () => {
   });
 });
 
+describe('클라우드 러너 HQ 보고 설정', () => {
+  it('REPOVAULT_HQ_URL + REPOVAULT_SECRET_HQ_HEARTBEAT_SECRET 이 있으면 HQ 보고가 켜진다', async () => {
+    const { mkdtempSync } = await import('node:fs');
+    const { tmpdir } = await import('node:os');
+    const { join } = await import('node:path');
+    const { RuntimeContext } = await import('../../src/core/context.js');
+    const { loadHqSettings } = await import('../../src/core/agent/hq-reporter.js');
+    const { resolveAppPaths } = await import('../../src/core/utils/paths.js');
+    const home = mkdtempSync(join(tmpdir(), 'rv-hq-'));
+    const saved = process.env.REPOVAULT_HQ_URL;
+    process.env.REPOVAULT_HQ_URL = 'https://hq.example/';
+    try {
+      const creds = new EnvCredentialStore({ REPOVAULT_SECRET_HQ_HEARTBEAT_SECRET: 'hqhb_x' });
+      const ctx = new RuntimeContext({ paths: resolveAppPaths({ REPOVAULT_HOME: home }), creds });
+      expect(await loadHqSettings(ctx)).toEqual({ url: 'https://hq.example', projectKey: 'cloudrepo', secret: 'hqhb_x' });
+      const off = new RuntimeContext({ paths: resolveAppPaths({ REPOVAULT_HOME: join(home, 'b') }), creds: new EnvCredentialStore({}) });
+      expect(await loadHqSettings(off)).toBeNull();
+      ctx.close();
+      off.close();
+    } finally {
+      if (saved === undefined) delete process.env.REPOVAULT_HQ_URL;
+      else process.env.REPOVAULT_HQ_URL = saved;
+    }
+  });
+});
+
 describe('Git 인증 헤더 (CI 회귀)', () => {
   it('토큰 헤더 앞에 빈 extraHeader로 기존 헤더(checkout 토큰 등)를 초기화해 중복 Authorization(400)을 막는다', async () => {
     const { GitEngine } = await import('../../src/core/git/git-engine.js');

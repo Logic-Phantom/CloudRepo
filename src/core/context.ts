@@ -52,11 +52,14 @@ export class RuntimeContext {
     this.cfg = this.configStore.load();
     // 클라우드 러너(PC가 꺼져 있어도 동작하는 GitHub Actions 등)용 환경 변수 설정
     const env = process.env;
-    if (env.REPOVAULT_GOOGLE_CLIENT_ID || env.REPOVAULT_DEVICE_ID || env.REPOVAULT_ROOT_FOLDER_NAME) {
+    if (env.REPOVAULT_GOOGLE_CLIENT_ID || env.REPOVAULT_DEVICE_ID || env.REPOVAULT_ROOT_FOLDER_NAME || env.REPOVAULT_HQ_URL || env.REPOVAULT_HQ_PROJECT_KEY) {
       this.cfg = this.configStore.update((c) => {
         if (env.REPOVAULT_GOOGLE_CLIENT_ID) c.google.client_id = env.REPOVAULT_GOOGLE_CLIENT_ID.trim();
         if (env.REPOVAULT_DEVICE_ID) c.device_id = env.REPOVAULT_DEVICE_ID.trim();
         if (env.REPOVAULT_ROOT_FOLDER_NAME) c.google.root_folder_name = env.REPOVAULT_ROOT_FOLDER_NAME.trim();
+        // AutoMateHQ 보고 주소. 키는 Credential Store(env 백엔드면 REPOVAULT_SECRET_HQ_HEARTBEAT_SECRET)에서 읽는다
+        if (env.REPOVAULT_HQ_URL?.trim()) c.hq = { ...c.hq, url: env.REPOVAULT_HQ_URL.trim() };
+        if (env.REPOVAULT_HQ_PROJECT_KEY?.trim()) c.hq = { ...c.hq, project_key: env.REPOVAULT_HQ_PROJECT_KEY.trim() };
       });
     }
     this.cache = new CacheDb(this.paths.cacheDb);

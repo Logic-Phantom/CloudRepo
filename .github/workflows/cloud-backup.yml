@@ -48,10 +48,15 @@ jobs:
           A: ${{ secrets.REPOVAULT_GOOGLE_CLIENT_ID }}
           B: ${{ secrets.REPOVAULT_GOOGLE_REFRESH_TOKEN }}
           C: ${{ secrets.REPOVAULT_GITHUB_TOKEN }}
+          D: ${{ secrets.REPOVAULT_HQ_URL }}
+          E: ${{ secrets.REPOVAULT_HQ_HEARTBEAT_SECRET }}
         run: |
           if [ -z "$A" ] || [ -z "$B" ] || [ -z "$C" ]; then
             echo "::error::RepoVault Secrets가 없습니다. PC에서 'node scripts/setup-cloud-backup.mjs' 를 실행해 등록하세요."
             exit 1
+          fi
+          if [ -z "$D" ] || [ -z "$E" ]; then
+            echo "::warning::AutoMateHQ 보고 Secret이 없어 HQ에 결과를 보고하지 않습니다. PC에서 'node scripts/setup-cloud-backup.mjs --hq-only' 로 등록하세요."
           fi
 
       - name: Google Drive로 백업
@@ -63,6 +68,9 @@ jobs:
           REPOVAULT_SECRET_GOOGLE_CLIENT_SECRET: ${{ secrets.REPOVAULT_GOOGLE_CLIENT_SECRET }}
           REPOVAULT_SECRET_GOOGLE_REFRESH_TOKEN: ${{ secrets.REPOVAULT_GOOGLE_REFRESH_TOKEN }}
           REPOVAULT_SECRET_GITHUB_TOKEN: ${{ secrets.REPOVAULT_GITHUB_TOKEN }}
+          # AutoMateHQ 결과 보고(선택). 두 Secret이 없으면 보고만 건너뛰고 백업은 그대로 진행
+          REPOVAULT_HQ_URL: ${{ secrets.REPOVAULT_HQ_URL }}
+          REPOVAULT_SECRET_HQ_HEARTBEAT_SECRET: ${{ secrets.REPOVAULT_HQ_HEARTBEAT_SECRET }}
           # 공개 저장소의 Actions 로그에 private 저장소 이름이 나오지 않도록 요약 숫자만 출력 (상세 로그는 Drive Git/logs/)
           REPOVAULT_QUIET: '1'
           REPOVAULT_PUBLIC_LOG: '1'
