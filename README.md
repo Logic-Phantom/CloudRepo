@@ -124,3 +124,9 @@ npm test
 - 수정: 백업용 토큰 사전 검증(유효성·Contents 읽기 권한)을 등록 스크립트와 에이전트에 추가
 - 백업 전용 fine-grained 토큰(모든 저장소, Contents/Metadata 읽기 전용) 발급·등록
 - **GitHub Actions 실제 실행 성공**: 대상 36 / 새 스냅샷 1 / 변경 없음 35 / 실패 0 — PC 전원과 무관하게 매일 03:30 KST 백업 동작 확인. 테스트 49개 통과
+
+### 2026-12-06 — 클라우드 러너도 AutoMateHQ에 보고
+- 문제: HQ 보고는 Mac에서만 나가서, Mac이 꺼진 날(11/23·26·28, 12/1·4)은 클라우드가 백업해도 HQ에 기록이 없어 '유예 시간 안에 시작하지 않음'으로 집계됨
+- `REPOVAULT_HQ_URL`(·`REPOVAULT_HQ_PROJECT_KEY`) 환경 변수 지원, 워크플로가 `REPOVAULT_HQ_URL`·`REPOVAULT_HQ_HEARTBEAT_SECRET` Secret 전달(없으면 경고만)
+- `setup-cloud-backup.mjs --hq-only`: Mac Keychain의 HQ 키만 Secret으로 등록(다른 Secret은 그대로). 등록 완료
+- 확인: 수동 실행 #19 성공 → HQ 최근 실행에 '성공(08:04, repovault)' 기록. 테스트 52개 통과
