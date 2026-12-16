@@ -180,6 +180,7 @@ export class GoogleOAuthManager implements TokenProvider {
         method: 'POST',
         headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
         body,
+        signal: AbortSignal.timeout(60_000),
       });
     } catch (e) {
       throw new Error(`Google 토큰 서버에 연결할 수 없습니다: ${(e as Error).message}`);

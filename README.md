@@ -130,3 +130,11 @@ npm test
 - `REPOVAULT_HQ_URL`(·`REPOVAULT_HQ_PROJECT_KEY`) 환경 변수 지원, 워크플로가 `REPOVAULT_HQ_URL`·`REPOVAULT_HQ_HEARTBEAT_SECRET` Secret 전달(없으면 경고만)
 - `setup-cloud-backup.mjs --hq-only`: Mac Keychain의 HQ 키만 Secret으로 등록(다른 Secret은 그대로). 등록 완료
 - 확인: 수동 실행 #19 성공 → HQ 최근 실행에 '성공(08:04, repovault)' 기록. 테스트 52개 통과
+
+### 2026-12-16 — 멈춘 백업이 HQ에서 'running'으로 남지 않게
+- 증상: 12-15 예약 백업이 457분(중앙값 11분) 걸리고, 12-16 03:02 KST 시작분은 start만 보내고 complete/fail 없이 계속 running → HQ LONG_RUNNING
+- 원인(코드): Drive·Google 토큰·GitHub/GitLab API 요청에 제한 시간이 없어, 잠자기·네트워크 전환으로 끊긴 연결에서 응답을 영원히 기다릴 수 있었음. complete/fail은 `finally`에서만 보내는데 그 전에 제한 없는 Drive 로그 보관을 먼저 기다렸고, 전체 실행 제한 시간·종료 신호 처리도 없었음
+- 수정: 모든 HTTP 요청에 제한 시간(Drive 5분·큰 다운로드 60분·토큰/GitHub/GitLab 60초, 시간 초과는 기존 재시도 규칙으로 재시도). 전체 실행 제한 시간(`REPOVAULT_MAX_RUN_MINUTES`, 기본 150분 — HQ LONG_RUNNING 3시간보다 먼저) 또는 종료 신호를 받으면 실행 중인 git을 모두 끝내고 fail(`RUN_TIMEOUT`·`RUN_KILLED`)을 보고. 마무리에서 HQ 보고를 Drive 로그 보관보다 먼저 보내고, 로그 보관은 2분 제한. 락 회수 기준을 12시간 → 제한 시간+30분으로. CLI 에이전트는 끝난 뒤 남은 연결이 있어도 5초 뒤 종료
+- 검증: 테스트 4개 추가(시간 초과·종료 신호·마무리 멈춤·Drive 요청 시간 초과). 이 변경은 클라우드 러너에도 적용(워크플로 `timeout-minutes: 300`에 걸리기 전에 150분에서 fail 보고, 취소 신호도 fail 보고). 빌드한 CLI를 실제 프로세스로 띄워 구글 요청을 무응답으로 만든 상태에서 15초 제한 → 15.6초에 서명된 fail(`RUN_TIMEOUT`)이 로컬 가짜 HQ에 도착하고 프로세스 종료 확인
+- **Mac 반영 필요**: 집 Mac CloudRepo 폴더에서 `git pull && npm run build`. 현재 Mac에서 멈춰 있는 12-16 실행 프로세스는 이 수정으로 끝나지 않으므로 직접 종료해야 함
+- 남은 문제: Windows에서 `runBackupAgent` 전체 실행 테스트 7개가 이 수정 전부터 실패(로컬 bare 원격이 `remote_unavailable`로 판정). macOS에서는 해당 없음으로 보이나 미확인

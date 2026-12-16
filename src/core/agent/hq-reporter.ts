@@ -62,7 +62,7 @@ export function buildFinalHeartbeat(summary: BackupJobSummary): HeartbeatRequest
     const msg = summary.message ?? '백업 작업 실패';
     return {
       kind: 'fail',
-      payload: { ...base, stage: 'failed', errorCode: /재인증|invalid_grant|Client ID|연결되어 있지/.test(msg) ? 'DRIVE_REAUTH' : 'BACKUP_FAILED', message: clip(msg, 500) },
+      payload: { ...base, stage: 'failed', errorCode: summary.error_code ?? (/재인증|invalid_grant|Client ID|연결되어 있지/.test(msg) ? 'DRIVE_REAUTH' : 'BACKUP_FAILED'), message: clip(msg, 500) },
     };
   }
 

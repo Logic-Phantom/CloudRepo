@@ -10,6 +10,9 @@ import { CredentialKeys } from '../../src/core/security/credential-store.js';
 import type { RuntimeContext } from '../../src/core/context.js';
 import type { BackupJobSummary } from '../../src/core/types.js';
 import { createManualRemote } from '../../src/core/providers/generic-git.js';
+import { existsSync } from 'node:fs';
+import { GoogleDriveClient, DriveNetworkError } from '../../src/core/cloud/drive-client.js';
+import { StaticTokenProvider } from '../../src/core/cloud/oauth.js';
 
 interface Received {
   path: string;
@@ -143,5 +146,54 @@ describe('AutoMateHQ Heartbeat 보고', () => {
     expect(activeTimer('win32')()).toBeNull();
     const release = keepAwake('win32');
     expect(() => release()).not.toThrow();
+  });
+
+  // 2026-12-15·16: 예약 백업이 start만 보내고 응답 없는 대기에 걸려 HQ에서 몇 시간째 running으로 남음
+  describe('멈춘 실행도 반드시 complete/fail로 끝난다', () => {
+    const hang = () => new Promise<never>(() => undefined);
+
+    it('최대 실행 시간을 넘기면 중단하고 fail(RUN_TIMEOUT)을 보내며 락을 푼다', async () => {
+      await ctx.creds.set(CredentialKeys.hqHeartbeatSecret, SECRET);
+      ctx.folders.ensureStructure = hang as never;
+      const t0 = Date.now();
+      const s = await runBackupAgent(ctx, { trigger: 'schedule', maxRunMs: 300, handleSignals: false });
+      expect(Date.now() - t0).toBeLessThan(10_000);
+      expect(s.status).toBe('failed');
+      expect(s.error_code).toBe('RUN_TIMEOUT');
+      expect(received.map((r) => r.path)).toEqual(['/api/v1/heartbeat/start', '/api/v1/heartbeat/fail']);
+      const fail = JSON.parse(received[1]!.body);
+      expect(fail).toMatchObject({ runId: s.job_id, stage: 'failed', errorCode: 'RUN_TIMEOUT' });
+      expect(existsSync(ctx.paths.lockFile)).toBe(false);
+    });
+
+    it('종료 신호를 받으면 fail(RUN_KILLED)을 보내고 끝난다', async () => {
+      await ctx.creds.set(CredentialKeys.hqHeartbeatSecret, SECRET);
+      ctx.folders.ensureStructure = hang as never;
+      const run = runBackupAgent(ctx, { trigger: 'schedule', maxRunMs: 60_000 });
+      await new Promise((r) => setTimeout(r, 200));
+      process.emit('SIGTERM', 'SIGTERM');
+      const s = await run;
+      expect(s.error_code).toBe('RUN_KILLED');
+      expect(received.map((r) => r.path)).toEqual(['/api/v1/heartbeat/start', '/api/v1/heartbeat/fail']);
+      expect(process.listenerCount('SIGTERM')).toBe(0);
+    });
+
+    it('마무리의 Drive 로그 보관이 멈춰도 complete/fail은 먼저 나가고 실행은 끝난다', async () => {
+      await ctx.creds.set(CredentialKeys.hqHeartbeatSecret, SECRET);
+      const orig = ctx.drive.createSmallFile.bind(ctx.drive);
+      ctx.drive.createSmallFile = ((...args: Parameters<typeof orig>) =>
+        args[4]?.repovault_role === 'backup-log' ? hang() : orig(...args)) as typeof orig;
+      const s = await runBackupAgent(ctx, { trigger: 'manual', finalizeTimeoutMs: 300, handleSignals: false });
+      expect(s.status).not.toBe('running');
+      expect(received).toHaveLength(2);
+      expect(received[1]!.path).toMatch(/\/api\/v1\/heartbeat\/(complete|fail)$/);
+    });
+
+    it('Drive 요청은 응답이 없으면 제한 시간 뒤 네트워크 오류로 끝난다', async () => {
+      const never: typeof fetch = (_u, init) =>
+        new Promise((_, reject) => init?.signal?.addEventListener('abort', () => reject(init.signal!.reason)));
+      const client = new GoogleDriveClient(new StaticTokenProvider('t'), { fetchImpl: never, maxRetries: 1, retryBaseMs: 1, requestTimeoutMs: 100 });
+      await expect(client.about()).rejects.toBeInstanceOf(DriveNetworkError);
+    });
   });
 });

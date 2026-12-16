@@ -92,6 +92,8 @@ async function main() {
     ctx.close();
     const strict = rawTrigger === 'cloud' && (summary.failed_count > 0 || summary.pending_count > 0);
     process.exitCode = summary.status === 'failed' || strict ? 1 : 0;
+    // 중단된 실행이 남긴 응답 없는 연결 등이 이벤트 루프를 붙잡아도 프로세스는 끝낸다(결과·heartbeat는 이미 보냄)
+    setTimeout(() => process.exit(), 5000).unref();
     return;
   }
   const [cmd, sub, ...rest] = positional;

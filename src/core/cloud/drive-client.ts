@@ -81,19 +81,27 @@ export interface DriveClientOptions {
   maxRetries?: number;
   fetchImpl?: typeof fetch;
   retryBaseMs?: number;
+  /** 요청 1회(응답 본문 읽기 포함) 제한 시간. 기본 5분 */
+  requestTimeoutMs?: number;
 }
+
+/** 큰 파일 다운로드(본문 스트리밍 포함) 1회 제한 시간 */
+export const DOWNLOAD_TIMEOUT_MS = 60 * 60 * 1000;
 
 /**
  * Google Drive API v3 클라이언트.
  * - 401: Access Token 강제 갱신 후 1회 재시도
  * - 429/403 rateLimit/5xx/네트워크: 지수 백오프(Retry-After 존중)
  * - 그 외 4xx: 즉시 오류 (무한 재시도 금지)
+ * - 모든 요청에 제한 시간: 잠자기·네트워크 전환으로 끊긴 연결에서 응답을 영원히 기다리지 않는다
+ *   (2026-12-15·16 예약 백업이 complete/fail 없이 몇 시간씩 멈춘 원인)
  */
 export class GoogleDriveClient {
   readonly endpoints: DriveEndpoints;
   private readonly maxRetries: number;
   private readonly fetchImpl: typeof fetch;
   private readonly retryBaseMs: number;
+  private readonly requestTimeoutMs: number;
 
   constructor(
     private readonly tokens: TokenProvider,
@@ -103,6 +111,7 @@ export class GoogleDriveClient {
     this.maxRetries = opts.maxRetries ?? 6;
     this.fetchImpl = opts.fetchImpl ?? fetch;
     this.retryBaseMs = opts.retryBaseMs ?? 1000;
+    this.requestTimeoutMs = opts.requestTimeoutMs ?? 5 * 60 * 1000;
   }
 
   private async parseError(res: Response): Promise<DriveApiError> {
@@ -124,7 +133,7 @@ export class GoogleDriveClient {
   async request(
     method: string,
     url: string,
-    init: { body?: Buffer | string; headers?: Record<string, string>; accept?: number[]; noRetry?: boolean } = {},
+    init: { body?: Buffer | string; headers?: Record<string, string>; accept?: number[]; noRetry?: boolean; timeoutMs?: number } = {},
   ): Promise<Response> {
     let refreshed = false;
     let refreshedToken: string | null = null;
@@ -136,6 +145,8 @@ export class GoogleDriveClient {
           method,
           body: init.body,
           headers: { Authorization: `Bearer ${token}`, ...init.headers },
+          // 응답 본문을 다 읽을 때까지 적용된다
+          signal: AbortSignal.timeout(init.timeoutMs ?? this.requestTimeoutMs),
         });
       } catch (e) {
         if (init.noRetry || attempt >= this.maxRetries) throw new DriveNetworkError(`Drive 네트워크 오류: ${(e as Error).message}`);
@@ -244,12 +255,12 @@ export class GoogleDriveClient {
   }
 
   async downloadBuffer(id: string): Promise<Buffer> {
-    const res = await this.request('GET', this.url(`/files/${encodeURIComponent(id)}`, { alt: 'media' }));
+    const res = await this.request('GET', this.url(`/files/${encodeURIComponent(id)}`, { alt: 'media' }), { timeoutMs: DOWNLOAD_TIMEOUT_MS });
     return Buffer.from(await res.arrayBuffer());
   }
 
   async downloadToFile(id: string, dest: string): Promise<void> {
-    const res = await this.request('GET', this.url(`/files/${encodeURIComponent(id)}`, { alt: 'media' }));
+    const res = await this.request('GET', this.url(`/files/${encodeURIComponent(id)}`, { alt: 'media' }), { timeoutMs: DOWNLOAD_TIMEOUT_MS });
     if (!res.body) throw new DriveNetworkError('다운로드 본문이 비어 있습니다.');
     await pipeline(Readable.fromWeb(res.body as never), createWriteStream(dest));
   }

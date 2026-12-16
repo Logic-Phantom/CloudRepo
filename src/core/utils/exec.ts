@@ -1,4 +1,4 @@
-import { spawn } from 'node:child_process';
+import { spawn, type ChildProcess } from 'node:child_process';
 import { sanitizeText, sanitizeUrl } from './sanitize.js';
 
 export interface ExecOptions {
@@ -29,6 +29,23 @@ export class CommandError extends Error {
   }
 }
 
+/** 실행 중인 자식 프로세스. 에이전트가 시간 초과·종료 신호로 중단될 때 남은 git 등을 한꺼번에 끝낸다 */
+const liveChildren = new Set<ChildProcess>();
+
+/** 이 프로세스가 띄운 실행 중인 외부 명령을 모두 강제 종료한다. 종료한 개수를 돌려준다 */
+export function killAllChildren(): number {
+  let n = 0;
+  for (const c of liveChildren) {
+    try {
+      if (c.kill('SIGKILL')) n++;
+    } catch {
+      /* 이미 종료됨 */
+    }
+  }
+  liveChildren.clear();
+  return n;
+}
+
 /**
  * 외부 명령을 인자 배열로 실행한다. Shell 문자열 조합을 절대 사용하지 않는다.
  */
@@ -42,6 +59,7 @@ export function run(command: string, args: string[], opts: ExecOptions = {}): Pr
       windowsHide: true,
       stdio: ['pipe', 'pipe', 'pipe'],
     });
+    liveChildren.add(child);
     const out: Buffer[] = [];
     const err: Buffer[] = [];
     let outLen = 0;
@@ -61,10 +79,12 @@ export function run(command: string, args: string[], opts: ExecOptions = {}): Pr
       if (err.reduce((n, b) => n + b.length, 0) < 4 * 1024 * 1024) err.push(d);
     });
     child.on('error', (e) => {
+      liveChildren.delete(child);
       if (timer) clearTimeout(timer);
       reject(e);
     });
     child.on('close', (code) => {
+      liveChildren.delete(child);
       if (timer) clearTimeout(timer);
       const result: ExecResult = {
         code: killedByTimeout ? 124 : (code ?? -1),

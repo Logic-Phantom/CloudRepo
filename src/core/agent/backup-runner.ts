@@ -8,6 +8,7 @@ import { uploadStagedJob } from './snapshot-uploader.js';
 import { AgentLock, AlreadyRunningError } from './lock.js';
 import { buildFinalHeartbeat, reportToHq } from './hq-reporter.js';
 import { activeTimer, keepAwake } from '../utils/keep-awake.js';
+import { killAllChildren } from '../utils/exec.js';
 import { discoverTargets } from '../discovery.js';
 import { downloadVerified } from '../cloud/download-manager.js';
 import { ReauthRequiredError } from '../cloud/oauth.js';
@@ -184,6 +185,46 @@ export interface AgentRunOptions {
   repoIds?: string[];
   force?: boolean;
   gitAuthOverride?: GitAuth[];
+  /** 전체 실행 제한 시간. 기본 REPOVAULT_MAX_RUN_MINUTES(분) 또는 150분 */
+  maxRunMs?: number;
+  /** 마무리 단계(작업 로그 Drive 보관) 제한 시간. 기본 2분 */
+  finalizeTimeoutMs?: number;
+  /** 종료 신호(SIGTERM 등)를 받아 fail을 보고하고 끝낼지. 기본 true */
+  handleSignals?: boolean;
+}
+
+/**
+ * 기본 전체 실행 제한 시간. 평소 실행은 11분 안팎이고, HQ는 3시간이 넘으면 LONG_RUNNING으로 본다.
+ * 그보다 먼저 스스로 끊고 fail을 보고해 실행이 'running'으로 남지 않게 한다.
+ */
+export function defaultMaxRunMs(env: NodeJS.ProcessEnv = process.env): number {
+  const min = Number(env.REPOVAULT_MAX_RUN_MINUTES);
+  return (Number.isFinite(min) && min > 0 ? min : 150) * 60 * 1000;
+}
+
+class RunAbortedError extends Error {
+  constructor(
+    readonly code: 'RUN_TIMEOUT' | 'RUN_KILLED',
+    message: string,
+  ) {
+    super(message);
+    this.name = 'RunAbortedError';
+  }
+}
+
+/** 제한 시간 안에 끝나지 않으면 기다리지 않고 넘어간다(작업 자체는 취소되지 않음) */
+async function withTimeout<T>(p: Promise<T>, ms: number, label: string): Promise<T> {
+  let timer: NodeJS.Timeout | undefined;
+  try {
+    return await Promise.race([
+      p,
+      new Promise<never>((_, reject) => {
+        timer = setTimeout(() => reject(new Error(`${label} 시간 초과(${Math.round(ms / 1000)}초)`)), ms);
+      }),
+    ]);
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
 }
 
 function writeStatus(ctx: RuntimeContext, status: Record<string, unknown>) {
@@ -224,7 +265,9 @@ export async function runBackupAgent(ctx: RuntimeContext, opts: AgentRunOptions)
     summary.message = '오늘 예정된 백업이 이미 완료되었습니다.';
   }
 
-  const lock = new AgentLock(ctx.paths.lockFile);
+  const maxRunMs = opts.maxRunMs ?? defaultMaxRunMs();
+  // 살아 있어도 제한 시간 + 여유를 넘긴 락은 멈춘 실행이 남긴 것으로 보고 회수한다
+  const lock = new AgentLock(ctx.paths.lockFile, maxRunMs + 30 * 60 * 1000);
   try {
     lock.acquire();
   } catch (e) {
@@ -237,12 +280,35 @@ export async function runBackupAgent(ctx: RuntimeContext, opts: AgentRunOptions)
     throw e;
   }
 
+  // 중단 장치: 제한 시간 초과나 종료 신호가 오면 남은 git 등을 끝내고 곧바로 마무리(fail 보고)로 넘어간다.
+  // 응답 없는 네트워크 대기에 걸려도 실행이 HQ에서 'running'으로 영원히 남지 않게 한다.
+  let abortErr: RunAbortedError | null = null;
+  let triggerAbort: (err: RunAbortedError) => void = () => undefined;
+  const aborted = new Promise<never>((_, reject) => {
+    triggerAbort = (err) => {
+      if (abortErr) return;
+      abortErr = err;
+      const killed = killAllChildren();
+      ctx.log.error(`${err.message}${killed ? ` (실행 중이던 외부 명령 ${killed}개 종료)` : ''}`);
+      reject(err);
+    };
+  });
+  aborted.catch(() => undefined);
+  const deadline = setTimeout(
+    () => triggerAbort(new RunAbortedError('RUN_TIMEOUT', `최대 실행 시간 ${+(maxRunMs / 60000).toFixed(1)}분을 넘겨 백업을 중단했습니다(네트워크·Git 응답 없음 의심). 다음 실행에서 다시 시도합니다.`)),
+    maxRunMs,
+  );
+  const signals: NodeJS.Signals[] = process.platform === 'win32' ? ['SIGINT', 'SIGTERM', 'SIGBREAK'] : ['SIGINT', 'SIGTERM', 'SIGHUP'];
+  const onSignal = (sig: NodeJS.Signals) => triggerAbort(new RunAbortedError('RUN_KILLED', `종료 신호(${sig})를 받아 백업을 중단했습니다.`));
+  if (opts.handleSignals !== false) for (const s of signals) process.on(s, onSignal);
+
   writeStatus(ctx, { state: 'running', job_id: jobId, trigger: opts.trigger, started_at: started, current: null });
   const releaseAwake = keepAwake();
   const elapsedActive = activeTimer();
   // 실제 백업을 하는 실행만 HQ에 보고한다(이미 완료된 날의 보충 실행·중복 실행은 제외)
   if (summary.status !== 'skipped') await reportToHq(ctx, { kind: 'start', payload: { runId: jobId, source: 'repovault', stage: 'started', startedAt: started, message: `백업 시작 (${opts.trigger})` } });
-  try {
+
+  const work = async () => {
     const git = new GitEngine({ auth: opts.gitAuthOverride });
     try {
       await git.version();
@@ -259,6 +325,7 @@ export async function runBackupAgent(ctx: RuntimeContext, opts: AgentRunOptions)
 
     // 미전송 데이터 우선 재시도
     const pendingResults = await processPendingJobs(ctx, { ignoreBackoff: opts.trigger === 'manual' || opts.trigger === 'cli' });
+    if (abortErr) return;
     summary.results.push(...pendingResults);
 
     if (summary.status !== 'skipped') {
@@ -272,6 +339,7 @@ export async function runBackupAgent(ctx: RuntimeContext, opts: AgentRunOptions)
         await ctx.index
           .updateRepositoryIndex(m, { checkedAt: new Date().toISOString(), remoteStatus: 'remote_missing', remoteMessage: '원격 목록에서 사라짐 (Drive 백업 유지)' })
           .catch(() => undefined);
+        if (abortErr) return;
         summary.results.push({ repository_id: m.id, outcome: 'remote_unavailable', message: '원격 목록에서 사라짐 — Drive 백업 유지' });
       }
       let targets = disc.targets.filter((t) => t.enabled);
@@ -280,60 +348,94 @@ export async function runBackupAgent(ctx: RuntimeContext, opts: AgentRunOptions)
       summary.repository_count = targets.length;
       let i = 0;
       for (const t of targets) {
+        if (abortErr) return;
         i++;
         writeStatus(ctx, { state: 'running', job_id: jobId, trigger: opts.trigger, started_at: started, current: t.id, progress: { done: i - 1, total: targets.length } });
         if (summary.results.some((r) => r.repository_id === t.id && r.outcome === 'pending_upload')) {
           // 같은 저장소의 미전송 스냅샷이 남아 있으면 새 스냅샷보다 업로드 완료를 우선한다
           continue;
         }
+        let result: RepoBackupResult;
         try {
-          summary.results.push(await backupRepository(ctx, gitWithAuth, t, knownUrls, { force: opts.force }));
+          result = await backupRepository(ctx, gitWithAuth, t, knownUrls, { force: opts.force });
         } catch (e) {
           if (e instanceof ReauthRequiredError) throw e;
-          summary.results.push({ repository_id: t.id, outcome: 'failed', message: sanitizeError(e) });
+          result = { repository_id: t.id, outcome: 'failed', message: sanitizeError(e) };
         }
+        // 중단 뒤 늦게 끝난 결과는 이미 보고한 요약을 바꾸지 않게 버린다
+        if (abortErr) return;
+        summary.results.push(result);
       }
     }
+  };
 
+  try {
+    const running = work();
+    running.catch(() => undefined); // 중단된 뒤 뒤늦게 난 오류는 무시
+    await Promise.race([running, aborted]);
+    if (summary.status !== 'skipped') {
+      const bad = summary.results.some((r) => r.outcome === 'failed' || r.outcome === 'remote_unavailable' || r.outcome === 'pending_upload');
+      summary.status = bad ? 'completed_with_errors' : 'completed';
+    }
+  } catch (e) {
+    summary.status = 'failed';
+    if (e instanceof RunAbortedError) {
+      summary.error_code = e.code;
+      summary.message = e.message;
+    } else {
+      summary.message = sanitizeError(e);
+      ctx.log.error(summary.message);
+    }
+  } finally {
+    clearTimeout(deadline);
+    summary.completed_at = new Date().toISOString();
+    const active = elapsedActive();
+    if (active !== null) summary.active_seconds = active;
+    // 집계는 중단된 경우에도 그때까지의 결과로 낸다
+    summary.success_count = summary.unchanged_count = summary.pending_count = summary.failed_count = 0;
     for (const r of summary.results) {
       if (r.outcome === 'created') summary.success_count++;
       else if (r.outcome === 'unchanged') summary.unchanged_count++;
       else if (r.outcome === 'pending_upload') summary.pending_count++;
       else if (r.outcome === 'failed' || r.outcome === 'remote_unavailable') summary.failed_count++;
     }
-    if (summary.status !== 'skipped') summary.status = summary.failed_count || summary.pending_count ? 'completed_with_errors' : 'completed';
-  } catch (e) {
-    summary.status = 'failed';
-    summary.message = sanitizeError(e);
-    ctx.log.error(summary.message);
-  } finally {
-    summary.completed_at = new Date().toISOString();
-    const active = elapsedActive();
-    if (active !== null) summary.active_seconds = active;
-    ctx.cache.saveJob(summary);
-    // 로그와 작업 요약을 Drive에 보관 (실패해도 백업 결과에 영향 없음)
-    if (summary.status !== 'failed' || !/재인증|연결되어 있지|Client ID/.test(summary.message ?? '')) {
+    try {
+      ctx.cache.saveJob(summary);
+    } catch (e) {
+      ctx.log.warn(`작업 기록 저장 실패: ${sanitizeError(e)}`);
+    }
+    releaseAwake();
+    writeStatus(ctx, { state: 'idle', last_job: summary });
+    // HQ 보고를 마무리의 첫 네트워크 작업으로 한다: 뒤의 Drive 로그 보관이 멈춰도 complete/fail은 이미 나가 있다
+    await withTimeout(reportToHq(ctx, buildFinalHeartbeat(summary)), 60_000, 'HQ heartbeat').catch((e) => ctx.log.warn(sanitizeError(e)));
+    // 로그와 작업 요약을 Drive에 보관 (실패해도 백업 결과에 영향 없음). 종료 신호를 받았으면 곧 끝나야 하므로 건너뛴다
+    const killed = summary.error_code === 'RUN_KILLED';
+    if (!killed && (summary.status !== 'failed' || !/재인증|연결되어 있지|Client ID/.test(summary.message ?? ''))) {
       try {
-        const month = started.slice(0, 7);
-        const folder = await ctx.folders.ensureFolder(['logs', 'cloud-backup', month]);
-        await ctx.drive.createSmallFile(
-          `${started.replace(/[:.]/g, '-')}_${jobId}.json`,
-          folder,
-          stableStringify({ summary, log: ctx.log.entries }),
-          'application/json',
-          { repovault_role: 'backup-log', job_id: jobId },
+        await withTimeout(
+          (async () => {
+            const month = started.slice(0, 7);
+            const folder = await ctx.folders.ensureFolder(['logs', 'cloud-backup', month]);
+            await ctx.drive.createSmallFile(
+              `${started.replace(/[:.]/g, '-')}_${jobId}.json`,
+              folder,
+              stableStringify({ summary, log: ctx.log.entries }),
+              'application/json',
+              { repovault_role: 'backup-log', job_id: jobId },
+            );
+            if (summary.status === 'completed' || summary.status === 'completed_with_errors') {
+              await ctx.index.touchDevice(ctx.cfg.device_id, { last_backup_job_id: jobId, last_backup_completed_at: summary.completed_at! });
+            }
+          })(),
+          opts.finalizeTimeoutMs ?? 2 * 60 * 1000,
+          '작업 로그 Drive 보관',
         );
-        if (summary.status === 'completed' || summary.status === 'completed_with_errors') {
-          await ctx.index.touchDevice(ctx.cfg.device_id, { last_backup_job_id: jobId, last_backup_completed_at: summary.completed_at });
-        }
       } catch (e) {
         ctx.log.warn(`작업 로그 Drive 업로드 실패: ${sanitizeError(e)}`);
       }
     }
-    releaseAwake();
-    writeStatus(ctx, { state: 'idle', last_job: summary });
     lock.release();
-    await reportToHq(ctx, buildFinalHeartbeat(summary));
+    for (const s of signals) process.off(s, onSignal);
   }
   return summary;
 }

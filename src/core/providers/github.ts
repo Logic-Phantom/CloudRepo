@@ -98,6 +98,7 @@ export class GitHubAdapter {
         'X-GitHub-Api-Version': '2022-11-28',
         'User-Agent': 'RepoVault-Desktop',
       },
+      signal: AbortSignal.timeout(60_000),
     });
     if (res.status === 401) throw new ProviderAuthError('GitHub 인증이 만료되었거나 유효하지 않습니다. 토큰을 다시 설정해 주세요.');
     if ((res.status === 403 || res.status === 429) && res.headers.get('x-ratelimit-remaining') === '0') {

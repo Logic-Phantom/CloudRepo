@@ -27,6 +27,7 @@ export class GitLabAdapter {
     for (;;) {
       const res = await this.fetchImpl(`${this.baseUrl.replace(/\/$/, '')}/api/v4/projects?owned=true&per_page=100&page=${page}`, {
         headers: { 'PRIVATE-TOKEN': this.token },
+        signal: AbortSignal.timeout(60_000),
       });
       if (res.status === 401) throw new ProviderAuthError('GitLab 토큰이 유효하지 않습니다.');
       if (!res.ok) throw new Error(`GitLab API 오류 ${res.status}`);

@@ -225,4 +225,6 @@ export interface BackupJobSummary {
   message?: string;
   /** 잠자기를 뺀 실제 작업 시간(초). 측정할 수 없는 OS(Windows)에서는 없음 */
   active_seconds?: number;
+  /** 실행이 중간에 끊긴 이유: 최대 실행 시간 초과(RUN_TIMEOUT) 또는 종료 신호(RUN_KILLED) */
+  error_code?: 'RUN_TIMEOUT' | 'RUN_KILLED';
 }
