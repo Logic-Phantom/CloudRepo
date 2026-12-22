@@ -2,7 +2,7 @@ import { createHmac } from 'node:crypto';
 import type { RuntimeContext } from '../context.js';
 import { CredentialKeys } from '../security/credential-store.js';
 import { sanitizeError } from '../utils/sanitize.js';
-import type { BackupJobSummary } from '../types.js';
+import type { BackupJobSummary, RepoBackupResult } from '../types.js';
 
 /**
  * AutoMateHQ Heartbeat 보고.
@@ -20,6 +20,20 @@ export interface HeartbeatRequest {
 
 const MISSING_REMOTE = '원격 목록에서 사라짐';
 
+/** 원격 목록에서 사라진 저장소(삭제·이름 변경 등). Drive 백업은 그대로 남아 있어 실패가 아니라 경고로 다룬다. */
+export function isMissingRemote(r: RepoBackupResult): boolean {
+  return r.outcome === 'remote_unavailable' && (r.message ?? '').includes(MISSING_REMOTE);
+}
+
+/**
+ * 실패로 볼 원격 접근 문제. 사라진 저장소는 빼되,
+ * 백업할 대상이 하나도 남지 않고 모두 사라졌다면 토큰 권한 문제일 수 있어 실패로 본다.
+ */
+export function remoteFailures(results: RepoBackupResult[]): RepoBackupResult[] {
+  const allMissing = results.length > 0 && results.every(isMissingRemote);
+  return results.filter((r) => r.outcome === 'remote_unavailable' && (allMissing || !isMissingRemote(r)));
+}
+
 function clip(s: string, n: number) {
   return s.length > n ? `${s.slice(0, n - 1)}…` : s;
 }
@@ -33,7 +47,7 @@ export function buildFinalHeartbeat(summary: BackupJobSummary): HeartbeatRequest
   const failed = by('failed');
   const pending = by('pending_upload');
   // 원격에서 저장소를 지운 경우는 정상(Drive 백업 유지)으로 본다
-  const unreachable = by('remote_unavailable').filter((r) => !(r.message ?? '').includes(MISSING_REMOTE));
+  const unreachable = remoteFailures(summary.results);
   const missing = by('remote_unavailable').length - unreachable.length;
   const bytes = created.reduce((n, r) => n + (r.bytes_uploaded ?? 0), 0);
 

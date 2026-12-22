@@ -6,7 +6,7 @@ import { TempWorkspace } from '../git/temp-workspace.js';
 import { buildSnapshot, checkForChanges, type PreviousSnapshot } from '../git/snapshot-engine.js';
 import { uploadStagedJob } from './snapshot-uploader.js';
 import { AgentLock, AlreadyRunningError } from './lock.js';
-import { buildFinalHeartbeat, reportToHq } from './hq-reporter.js';
+import { buildFinalHeartbeat, remoteFailures, reportToHq } from './hq-reporter.js';
 import { activeTimer, keepAwake } from '../utils/keep-awake.js';
 import { killAllChildren } from '../utils/exec.js';
 import { discoverTargets } from '../discovery.js';
@@ -374,8 +374,8 @@ export async function runBackupAgent(ctx: RuntimeContext, opts: AgentRunOptions)
     running.catch(() => undefined); // 중단된 뒤 뒤늦게 난 오류는 무시
     await Promise.race([running, aborted]);
     if (summary.status !== 'skipped') {
-      const bad = summary.results.some((r) => r.outcome === 'failed' || r.outcome === 'remote_unavailable' || r.outcome === 'pending_upload');
-      summary.status = bad ? 'completed_with_errors' : 'completed';
+      tallyResults(summary);
+      summary.status = summary.failed_count || summary.pending_count ? 'completed_with_errors' : 'completed';
     }
   } catch (e) {
     summary.status = 'failed';
@@ -392,13 +392,7 @@ export async function runBackupAgent(ctx: RuntimeContext, opts: AgentRunOptions)
     const active = elapsedActive();
     if (active !== null) summary.active_seconds = active;
     // 집계는 중단된 경우에도 그때까지의 결과로 낸다
-    summary.success_count = summary.unchanged_count = summary.pending_count = summary.failed_count = 0;
-    for (const r of summary.results) {
-      if (r.outcome === 'created') summary.success_count++;
-      else if (r.outcome === 'unchanged') summary.unchanged_count++;
-      else if (r.outcome === 'pending_upload') summary.pending_count++;
-      else if (r.outcome === 'failed' || r.outcome === 'remote_unavailable') summary.failed_count++;
-    }
+    tallyResults(summary);
     try {
       ctx.cache.saveJob(summary);
     } catch (e) {
@@ -438,6 +432,18 @@ export async function runBackupAgent(ctx: RuntimeContext, opts: AgentRunOptions)
     for (const s of signals) process.off(s, onSignal);
   }
   return summary;
+}
+
+/** 저장소별 결과를 집계한다. 원격 목록에서 사라진 저장소는 실패로 세지 않는다(기준은 remoteFailures). */
+export function tallyResults(summary: BackupJobSummary): void {
+  summary.success_count = summary.unchanged_count = summary.pending_count = 0;
+  summary.failed_count = remoteFailures(summary.results).length;
+  for (const r of summary.results) {
+    if (r.outcome === 'created') summary.success_count++;
+    else if (r.outcome === 'unchanged') summary.unchanged_count++;
+    else if (r.outcome === 'pending_upload') summary.pending_count++;
+    else if (r.outcome === 'failed') summary.failed_count++;
+  }
 }
 
 export function hasPendingStaging(ctx: RuntimeContext): number {

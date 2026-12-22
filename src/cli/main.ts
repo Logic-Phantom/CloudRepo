@@ -15,7 +15,7 @@ import { TempWorkspace } from '../core/git/temp-workspace.js';
 import { formatBytes } from '../core/utils/misc.js';
 import { sanitizeError } from '../core/utils/sanitize.js';
 import { APP_VERSION } from '../core/types.js';
-import { loadHqSettings, sendHeartbeat } from '../core/agent/hq-reporter.js';
+import { isMissingRemote, loadHqSettings, sendHeartbeat } from '../core/agent/hq-reporter.js';
 
 type Flags = Record<string, string | boolean | string[]>;
 
@@ -237,6 +237,8 @@ function isNearScheduled(ctx: RuntimeContext): boolean {
 function printSummary(s: Awaited<ReturnType<typeof runBackupAgent>>) {
   console.log(`\n작업 ${s.job_id.slice(0, 8)}: ${s.status}${s.message ? ` — ${s.message}` : ''}`);
   console.log(`  대상 ${s.repository_count} / 새 스냅샷 ${s.success_count} / 변경 없음 ${s.unchanged_count} / 실패 ${s.failed_count} / 업로드 대기 ${s.pending_count}`);
+  const missing = s.results.filter(isMissingRemote).length;
+  if (missing) console.log(`${process.env.GITHUB_ACTIONS === 'true' ? '::warning::' : '  경고: '}원격 목록에서 사라진 저장소 ${missing}개 — Drive 백업은 그대로 유지합니다.`);
   // 공개 저장소의 Actions 로그 등에서는 private 저장소 이름을 출력하지 않는다 (상세는 Drive logs/ 에 보관)
   if (process.env.REPOVAULT_PUBLIC_LOG === '1') return;
   for (const r of s.results) {
