@@ -38,6 +38,11 @@ describe('보안 유틸', () => {
     expect(sanitizeUrl('https://user:ghp_abcdefghijklmnopqrstuvwxyz0123@github.com/o/r.git')).toBe('https://github.com/o/r.git');
     expect(sanitizeUrl('https://example.com/r.git?private_token=abc')).toBe('https://example.com/r.git?private_token=REDACTED');
     expect(sanitizeUrl('git@github.com:o/r.git')).toBe('git@github.com:o/r.git');
+    // Windows 로컬 경로는 바꾸지 않는다
+    expect(sanitizeUrl('C:\\Users\\me\\원격 저장소.git')).toBe('C:\\Users\\me\\원격 저장소.git');
+    expect(sanitizeUrl('D:/git/r.git')).toBe('D:/git/r.git');
+    expect(parseRemote('C:\\git\\team\\repo.git')).toEqual({ host: 'local', owner: 'team', name: 'repo' });
+    expect(parseRemote('C:\\repo.git')).toEqual({ host: 'local', owner: 'local', name: 'repo' });
     const t = sanitizeText('fatal: https://x:ghp_abcdefghijklmnopqrstuvwxyz0123@github.com Authorization: Bearer ya29.secretsecret https://x/upload?upload_id=XYZ 1//0abcdefghijklmnopqrstuvwxyz');
     expect(t).not.toMatch(/ghp_|ya29\.secret|XYZ|1\/\/0abc/);
   });
