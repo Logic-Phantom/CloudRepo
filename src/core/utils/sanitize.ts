@@ -28,6 +28,8 @@ export function sanitizeUrl(input: string): string {
   const trimmed = input.trim();
   // scp-like ssh: user@host:path — 사용자명은 비밀이 아니므로 유지
   if (/^[\w.-]+@[\w.-]+:(?!\/\/)/.test(trimmed)) return trimmed;
+  // Windows 경로(C:\repo, C:/repo): URL로 읽으면 드라이브 문자가 프로토콜이 되어 경로가 깨진다
+  if (/^[A-Za-z]:[\\/]/.test(trimmed)) return sanitizeText(trimmed);
   let url: URL;
   try {
     url = new URL(trimmed);

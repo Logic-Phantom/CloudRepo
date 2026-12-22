@@ -14,6 +14,8 @@ export function parseRemote(url: string): { host: string; owner: string; name: s
   if (scp) {
     host = scp[1]!;
     path = scp[2]!;
+  } else if (/^[A-Za-z]:[\\/]/.test(clean)) {
+    path = clean.slice(2); // Windows 경로: 드라이브 문자는 owner/name 추정에서 뺀다
   } else {
     try {
       const u = new URL(clean);
