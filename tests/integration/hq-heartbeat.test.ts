@@ -3,7 +3,7 @@ import { createServer, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { FakeRemote, makeContext, startDrive } from '../helpers/env.js';
 import type { MockDriveServer } from '../helpers/mock-drive.js';
-import { runBackupAgent } from '../../src/core/agent/backup-runner.js';
+import { runBackupAgent, tallyResults } from '../../src/core/agent/backup-runner.js';
 import { buildFinalHeartbeat, signHeartbeat } from '../../src/core/agent/hq-reporter.js';
 import { activeTimer, keepAwake } from '../../src/core/utils/keep-awake.js';
 import { CredentialKeys } from '../../src/core/security/credential-store.js';
@@ -131,6 +131,23 @@ describe('AutoMateHQ Heartbeat 보고', () => {
     )!;
     expect(missing.kind).toBe('complete');
     expect((missing.payload.message as string).length).toBeLessThanOrEqual(500);
+  });
+
+  it('원격에서 사라진 저장소는 실패 수에 넣지 않고, 접근 실패와 전부 사라진 경우는 실패로 센다', () => {
+    const gone = { repository_id: 'gone', outcome: 'remote_unavailable' as const, message: '원격 목록에서 사라짐 — Drive 백업 유지' };
+    const ok = { repository_id: 'a', outcome: 'unchanged' as const };
+    const partly = summary({ results: [ok, gone] });
+    tallyResults(partly);
+    expect(partly).toMatchObject({ unchanged_count: 1, failed_count: 0, pending_count: 0 });
+
+    const denied = summary({ results: [ok, gone, { repository_id: 'b', outcome: 'remote_unavailable', message: 'Repository not found' }, { repository_id: 'c', outcome: 'failed' }] });
+    tallyResults(denied);
+    expect(denied.failed_count).toBe(2);
+
+    const all = summary({ results: [gone] });
+    tallyResults(all);
+    expect(all.failed_count).toBe(1);
+    expect(buildFinalHeartbeat(all)!.kind).toBe('fail');
   });
 
   it('잠자기를 뺀 실제 작업 시간을 metrics.activeSeconds로 보낸다(없으면 생략)', () => {
