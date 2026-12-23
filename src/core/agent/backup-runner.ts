@@ -308,6 +308,7 @@ export async function runBackupAgent(ctx: RuntimeContext, opts: AgentRunOptions)
   // 실제 백업을 하는 실행만 HQ에 보고한다(이미 완료된 날의 보충 실행·중복 실행은 제외)
   if (summary.status !== 'skipped') await reportToHq(ctx, { kind: 'start', payload: { runId: jobId, source: 'repovault', stage: 'started', startedAt: started, message: `백업 시작 (${opts.trigger})` } });
 
+  let currentRepo: string | undefined;
   const work = async () => {
     const git = new GitEngine({ auth: opts.gitAuthOverride });
     try {
@@ -333,7 +334,11 @@ export async function runBackupAgent(ctx: RuntimeContext, opts: AgentRunOptions)
       for (const err of disc.errors) ctx.log.warn(err);
       // 저장소 이름이 없는 진단 메시지는 요약에 포함해 공개 CI 로그에서도 원인을 알 수 있게 한다
       if (disc.errors.length) summary.message = disc.errors.join(" / ");
-      const gitWithAuth = new GitEngine({ auth: opts.gitAuthOverride ?? disc.auth });
+      const gitWithAuth = new GitEngine({
+        auth: opts.gitAuthOverride ?? disc.auth,
+        onRetry: (m) => ctx.log.warn(m, { repo: currentRepo }),
+        isAborted: () => abortErr !== null,
+      });
       for (const m of disc.missing) {
         ctx.log.warn('원격 목록에서 저장소가 사라졌습니다 — Drive 백업은 그대로 유지합니다.', { repo: m.id });
         await ctx.index
@@ -350,6 +355,7 @@ export async function runBackupAgent(ctx: RuntimeContext, opts: AgentRunOptions)
       for (const t of targets) {
         if (abortErr) return;
         i++;
+        currentRepo = t.id;
         writeStatus(ctx, { state: 'running', job_id: jobId, trigger: opts.trigger, started_at: started, current: t.id, progress: { done: i - 1, total: targets.length } });
         if (summary.results.some((r) => r.repository_id === t.id && r.outcome === 'pending_upload')) {
           // 같은 저장소의 미전송 스냅샷이 남아 있으면 새 스냅샷보다 업로드 완료를 우선한다

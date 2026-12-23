@@ -65,7 +65,7 @@ docs/  scripts/
 ```bash
 npm test
 ```
-실제 Google 계정 없이 **Mock Google Drive v3 HTTP 서버**와 임시 bare 저장소로 검증합니다 (현재 **46개 통과**).
+실제 Google 계정 없이 **Mock Google Drive v3 HTTP 서버**와 임시 bare 저장소로 검증합니다 (현재 **62개 통과**).
 
 | 영역 | 검증 시나리오 |
 |---|---|
@@ -138,3 +138,9 @@ npm test
 - 검증: 테스트 4개 추가(시간 초과·종료 신호·마무리 멈춤·Drive 요청 시간 초과). 이 변경은 클라우드 러너에도 적용(워크플로 `timeout-minutes: 300`에 걸리기 전에 150분에서 fail 보고, 취소 신호도 fail 보고). 빌드한 CLI를 실제 프로세스로 띄워 구글 요청을 무응답으로 만든 상태에서 15초 제한 → 15.6초에 서명된 fail(`RUN_TIMEOUT`)이 로컬 가짜 HQ에 도착하고 프로세스 종료 확인
 - **Mac 반영 필요**: 집 Mac CloudRepo 폴더에서 `git pull && npm run build`. 현재 Mac에서 멈춰 있는 12-16 실행 프로세스는 이 수정으로 끝나지 않으므로 직접 종료해야 함
 - 남은 문제: Windows에서 `runBackupAgent` 전체 실행 테스트 7개가 이 수정 전부터 실패(로컬 bare 원격이 `remote_unavailable`로 판정). macOS에서는 해당 없음으로 보이나 미확인
+
+### 2026-12-24 — 전송 중 끊긴 저장소를 다시 시도
+- 증상: Mac 백업 로그에 큰 저장소(`Logic-Phantom.github.io`)의 `git fetch`가 `Connection reset by peer`·`early EOF`로 실패(12-16 등), 제한 시간 60분을 다 쓰고 실패한 기록과 `ls-remote` 시간 초과(12-15)도 있음
+- 원인: `ls-remote`·`fetch`에 재시도가 없어 한 번 끊기면 그 저장소는 다음 날까지 백업되지 않음. 전송 중 끊김은 네트워크 오류로 분류되지도 않음(`unknown`)
+- 수정: 네트워크 오류만 최대 2번 다시 시도(제한 시간 초과는 1번), 인증 오류·없는 저장소·중단된 실행은 재시도 안 함. 10분 동안 데이터가 거의 없는 fetch는 끊고 다시 시도. 전송 끊김·HTTP 5xx·429를 `network_error`로 분류
+- 확인: 로컬 HTTP 서버로 멈춘 연결이 끊기는 것을 확인. keepalive만 오는 정상 대기도 끊기는 것을 확인해 기준 시간을 10분으로 정함. 테스트 5개 추가(총 62개 통과, macOS)

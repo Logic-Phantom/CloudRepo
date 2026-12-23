@@ -7,6 +7,7 @@
 | `Google Drive 저장 공간이 부족` | 신규 업로드만 중단, 기존 백업·미전송 데이터 유지. 공간 확보 후 `backup` 재실행 시 대기분부터 업로드 |
 | `업로드 미완료 — 다음 실행에서 재시도` | 네트워크/5xx. `pending list`로 확인, `backup`으로 즉시 재시도 |
 | `원격 접근 실패(auth_error)` | GitHub 토큰 만료. `gh auth login` 또는 `github set-token`. Drive 백업은 유지 |
+| `git fetch 네트워크 오류 — N초 뒤 다시 시도` | 전송 중 연결 끊김·서버 일시 오류. 최대 2번(제한 시간 초과는 1번) 자동으로 다시 시도하므로 그 뒤 완료됐으면 조치 불필요. 계속 실패하면 `원격 접근 실패(network_error)`로 남고 다음 실행에서 다시 시도 |
 | `원격 목록에서 사라짐` | GitHub에서 저장소 삭제/권한 상실. Drive 백업은 그대로 보존하고 경고만 표시(실행은 성공). 모든 저장소가 사라졌다면 토큰 권한 문제일 수 있어 실패로 처리 |
 | `LFS 객체를 백업하지 못했습니다` | git-lfs 미설치. `brew install git-lfs` / Git for Windows 설치 후 다음 변경 시 반영 (`backup --repo <id> --force`로 즉시) |
 | 자동 백업이 안 돌아감 (macOS) | `schedule status`, `~/Library/Logs/RepoVault/agent.err.log` 확인 |

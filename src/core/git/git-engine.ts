@@ -1,5 +1,6 @@
 import { tmpdir } from 'node:os';
 import { CommandError, run, type ExecResult } from '../utils/exec.js';
+import { backoffDelay, sleep } from '../utils/misc.js';
 import type { RefMap } from '../types.js';
 
 /** Git 원격 인증 정보. 토큰은 명령 인자 대신 환경 변수(GIT_CONFIG_*)로 전달해 프로세스 목록 노출을 막는다. */
@@ -15,7 +16,23 @@ export interface GitEngineOptions {
   gitPath?: string;
   auth?: GitAuth[];
   timeoutMs?: number;
+  /** 네트워크 오류 재시도 대기의 기준 시간(지수 증가). 기본 10초 — 잠자기에서 깬 뒤 Wi-Fi가 다시 붙을 시간 */
+  retryBaseMs?: number;
+  /** 재시도 직전에 알린다 (로그용) */
+  onRetry?: (message: string) => void;
+  /** true면 더 재시도하지 않는다 (에이전트가 제한 시간·종료 신호로 중단된 경우) */
+  isAborted?: () => boolean;
 }
+
+/** 원격 접근을 네트워크 오류로 다시 시도하는 최대 횟수. 제한 시간 초과는 한 번이 길어 1번만 다시 시도한다 */
+const NETWORK_RETRIES = 2;
+const TIMEOUT_RETRIES = 1;
+/**
+ * 10분 동안 데이터가 거의 오지 않는 fetch를 끊는다(끊긴 연결을 제한 시간 60분까지 기다리지 않게).
+ * 서버가 큰 저장소를 압축하며 보내는 keepalive(약 5초마다 몇 바이트)도 '느림'으로 세어 끊기므로(로컬 서버로 확인)
+ * 시간을 짧게 줄이지 않는다.
+ */
+const STALL_GUARD = ['-c', 'http.lowSpeedLimit=1', '-c', 'http.lowSpeedTime=600'];
 
 export type RemoteErrorKind = 'auth_error' | 'remote_unavailable' | 'network_error' | 'unknown';
 
@@ -23,6 +40,8 @@ export class GitRemoteError extends Error {
   constructor(
     public readonly kind: RemoteErrorKind,
     message: string,
+    /** 제한 시간을 넘겨 강제 종료된 경우 */
+    public readonly timedOut = false,
   ) {
     super(message);
     this.name = 'GitRemoteError';
@@ -37,6 +56,9 @@ export function classifyRemoteError(stderr: string): RemoteErrorKind {
     return 'auth_error';
   if (/repository not found|not found|does not appear to be a git repository|no such file or directory|does not exist|returned error: 404/.test(s))
     return 'remote_unavailable';
+  // 전송 도중 끊김·서버 일시 오류. 'RPC failed; HTTP 403'처럼 원인이 분명한 오류와 겹칠 수 있어 마지막에 본다
+  if (/connection reset|early eof|rpc failed|unexpected disconnect|remote end hung up|operation too slow|empty reply from server|returned error: (429|5\d\d)/.test(s))
+    return 'network_error';
   return 'unknown';
 }
 
@@ -44,12 +66,18 @@ export class GitEngine {
   readonly git: string;
   private readonly auth: GitAuth[];
   private readonly timeoutMs: number;
+  private readonly retryBaseMs: number;
+  private readonly onRetry: (message: string) => void;
+  private readonly isAborted: () => boolean;
   private versionCache: string | null = null;
 
   constructor(opts: GitEngineOptions = {}) {
     this.git = opts.gitPath ?? 'git';
     this.auth = opts.auth ?? [];
     this.timeoutMs = opts.timeoutMs ?? 60 * 60 * 1000;
+    this.retryBaseMs = opts.retryBaseMs ?? 10_000;
+    this.onRetry = opts.onRetry ?? (() => undefined);
+    this.isAborted = opts.isAborted ?? (() => false);
   }
 
   /** 비대화형 + 인증 헤더 주입 환경 */
@@ -107,13 +135,25 @@ export class GitEngine {
     return r && r.code === 0 ? r.stdout.trim() : null;
   }
 
+  /** 원격에 접근하는 git 명령을 실행한다. 일시적인 네트워크 오류만 잠시 뒤 다시 시도하고, 인증·저장소 없음 등은 바로 던진다 */
+  private async execRemote(label: string, url: string, args: string[], timeoutMs?: number): Promise<ExecResult> {
+    for (let attempt = 0; ; attempt++) {
+      const r = await this.exec(args, { allowFailure: true, timeoutMs });
+      if (r.code === 0) return r;
+      const timedOut = r.code === 124;
+      const err = new GitRemoteError(classifyRemoteError(r.stderr), new CommandError(this.git, [label, url], r).message, timedOut);
+      const limit = timedOut ? TIMEOUT_RETRIES : NETWORK_RETRIES;
+      if (err.kind !== 'network_error' || attempt >= limit || this.isAborted()) throw err;
+      const delay = backoffDelay(attempt, this.retryBaseMs);
+      this.onRetry(`git ${label} 네트워크 오류 — ${Math.round(delay / 1000)}초 뒤 다시 시도합니다 (${attempt + 1}/${limit})`);
+      await sleep(delay);
+      if (this.isAborted()) throw err;
+    }
+  }
+
   /** 원격 refs/heads/*, refs/tags/* 와 HEAD symref 조회 (fetch 없이 변경 감지) */
   async lsRemote(url: string): Promise<{ refs: RefMap; headSymref: string | null }> {
-    const r = await this.exec(['ls-remote', '--symref', url], { allowFailure: true, timeoutMs: 5 * 60 * 1000 });
-    if (r.code !== 0) {
-      const kind = classifyRemoteError(r.stderr);
-      throw new GitRemoteError(kind, new CommandError(this.git, ['ls-remote', url], r).message);
-    }
+    const r = await this.execRemote('ls-remote', url, ['ls-remote', '--symref', url], 5 * 60 * 1000);
     const refs: RefMap = {};
     let headSymref: string | null = null;
     for (const line of r.stdout.split('\n')) {
@@ -137,13 +177,7 @@ export class GitEngine {
 
   /** 원격의 브랜치/태그를 임시 Bare 저장소로 fetch (PR refs 등은 제외) */
   async fetchAll(repoDir: string, url: string) {
-    const r = await this.exec(
-      ['-C', repoDir, 'fetch', '--quiet', '--no-write-fetch-head', '--no-auto-gc', url, '+refs/heads/*:refs/heads/*', '+refs/tags/*:refs/tags/*'],
-      { allowFailure: true },
-    );
-    if (r.code !== 0) {
-      throw new GitRemoteError(classifyRemoteError(r.stderr), new CommandError(this.git, ['fetch', url], r).message);
-    }
+    await this.execRemote('fetch', url, [...STALL_GUARD, '-C', repoDir, 'fetch', '--quiet', '--no-write-fetch-head', '--no-auto-gc', url, '+refs/heads/*:refs/heads/*', '+refs/tags/*:refs/tags/*']);
   }
 
   async forEachRef(repoDir: string, prefix = ''): Promise<RefMap> {
