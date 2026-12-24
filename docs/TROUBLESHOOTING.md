@@ -11,6 +11,7 @@
 | `원격 목록에서 사라짐` | GitHub에서 저장소 삭제/권한 상실. Drive 백업은 그대로 보존하고 경고만 표시(실행은 성공). 모든 저장소가 사라졌다면 토큰 권한 문제일 수 있어 실패로 처리 |
 | `LFS 객체를 백업하지 못했습니다` | git-lfs 미설치. `brew install git-lfs` / Git for Windows 설치 후 다음 변경 시 반영 (`backup --repo <id> --force`로 즉시) |
 | 자동 백업이 안 돌아감 (macOS) | `schedule status`, `~/Library/Logs/RepoVault/agent.err.log` 확인 |
+| 새벽 백업이 몇 시간씩 걸림 (macOS) | 자던 Mac이 예약 때문에 잠깐 깼다가 백업 도중 다시 잠드는 경우. 전원에 연결돼 있으면 `caffeinate -s`가 막는다. 배터리만 쓰는 중에는 막지 못하므로 밤에는 전원을 연결해 둔다. 실제 작업 시간은 `agent-status.json`의 `active_seconds`로 확인 |
 | 자동 백업이 안 돌아감 (Windows) | 작업 스케줄러 → `RepoVault\DailyBackup` 기록 확인 |
 | `최대 실행 시간 N분을 넘겨 백업을 중단` (HQ fail `RUN_TIMEOUT`) | 네트워크·Git이 응답하지 않아 실행이 멈춤(잠자기·Wi-Fi 전환 뒤 끊긴 연결 등). 남은 git을 끝내고 fail을 보고한 뒤 종료하며, 다음 실행에서 다시 시도. 제한 시간은 `REPOVAULT_MAX_RUN_MINUTES`(기본 150분). 매번 나면 `~/Library/Logs/RepoVault/jobs/*.jsonl`에서 마지막 저장소·단계를 확인 |
 | HQ fail `RUN_KILLED` | 실행 중 종료 신호(SIGTERM·SIGINT·SIGHUP, 로그아웃·종료 등)를 받음. fail을 보고하고 끝냄. 다음 실행에서 다시 시도 |

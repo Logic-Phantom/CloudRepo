@@ -5,7 +5,7 @@ import { FakeRemote, makeContext, startDrive } from '../helpers/env.js';
 import type { MockDriveServer } from '../helpers/mock-drive.js';
 import { runBackupAgent, tallyResults } from '../../src/core/agent/backup-runner.js';
 import { buildFinalHeartbeat, signHeartbeat } from '../../src/core/agent/hq-reporter.js';
-import { activeTimer, keepAwake } from '../../src/core/utils/keep-awake.js';
+import { activeTimer, caffeinateArgs, keepAwake } from '../../src/core/utils/keep-awake.js';
 import { CredentialKeys } from '../../src/core/security/credential-store.js';
 import type { RuntimeContext } from '../../src/core/context.js';
 import type { BackupJobSummary } from '../../src/core/types.js';
@@ -161,6 +161,8 @@ describe('AutoMateHQ Heartbeat 보고', () => {
     expect(typeof activeTimer('darwin')()).toBe('number');
     expect(typeof activeTimer('linux')()).toBe('number');
     expect(activeTimer('win32')()).toBeNull();
+    // -s가 없으면 새벽 예약(dark wake)에서 백업 도중 다시 잠든다
+    expect(caffeinateArgs(123)).toEqual(['-i', '-s', '-w', '123']);
     const release = keepAwake('win32');
     expect(() => release()).not.toThrow();
   });
